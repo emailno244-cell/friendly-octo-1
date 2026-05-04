@@ -1,0 +1,97 @@
+name: Bridge Download & Split
+on:
+  workflow_dispatch:
+    inputs:
+      file_url:
+        description: 'Direct Link (Google Drive or other)'
+        required: true
+      file_name:
+        description: 'Name for the downloaded file (e.g., big_archive.zip)'
+        required: true
+        default: 'archive.zip'
+
+permissions:
+  contents: write
+
+jobs:
+  process-file:
+    runs-on: ubuntu-latest
+    steps:
+      # 1. Maximize Disk Space (Prevents crash on 8GB file)
+      - name: Free Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/share/swift
+          sudo docker image prune --all --force
+          df -h
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Install gdown (Best for Drive)
+        run: pip install gdown
+
+      # 2. Download the File
+      - name: Download File
+        run: |
+          echo "Downloading..."
+          # Attempts to download using gdown (handles Drive & regular links)
+          # -O sets the output filename
+          gdown "${{ inputs.file_url }}" -O "${{ inputs.file_name }}" --fuzzy
+          
+          # Verify file exists
+          if [ ! -f "${{ inputs.file_name }}" ]; then
+            echo "Download failed. Please check the link."
+            exit 1
+          fi
+          echo "Download complete. Size:"
+          ls -lh "${{ inputs.file_name }}"
+
+      # 3. Split the File into 45MB chunks (Safe for GitHub Raw)
+      - name: Split File
+        run: |
+          mkdir parts
+          # Split into 45MB chunks with prefix "chunk_"
+          split -b 45M "${{ inputs.file_name }}" parts/chunk_
+          
+          # Delete original to save space for git operations
+          rm "${{ inputs.file_name }}"
+          echo "Splitting complete. Parts created:"
+          ls -lh parts/ | head -n 5
+
+      # 4. Commit and Push in Batches (Bypasses 2GB Push Limit)
+      - name: Push to GitHub
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          
+          # Move parts to root or specific folder if needed
+          mv parts/* .
+          rmdir parts
+          
+          # Add and commit in batches of 20 files (~900MB per batch)
+          files=(chunk_*)
+          batch_size=20
+          total_files=${#files[@]}
+          
+          for (( i=0; i<total_files; i+=batch_size )); do
+            batch=("${files[@]:i:batch_size}")
+            git add "${batch[@]}"
+            git commit -m "Upload batch $i"
+            git push
+            echo "Pushed batch starting at $i"
+          done
+
+      # 5. Generate Download Links
+      - name: 🔗 Get Your Links
+        run: |
+          echo "✅ COPY THESE LINKS TO DOWNLOAD:"
+          echo "=========================================="
+          base_url="https://githubusercontent.com{{ github.repository }}/${{ github.ref_name }}"
+          
+          for file in chunk_*; do
+            echo "$base_url/$file"
+          done
+          echo "=========================================="
