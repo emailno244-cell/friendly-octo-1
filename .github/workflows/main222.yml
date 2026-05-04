@@ -1,0 +1,47 @@
+name: File Bridge
+on: 
+  workflow_dispatch:
+    inputs:
+      file_url:
+        description: 'Direct Link to File (or GDrive Direct Link)'
+        required: true
+
+jobs:
+  download-and-split:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.MY_PAT }}
+
+      - name: Download File
+        run: |
+          # Use gdown for Google Drive specifically, or curl for general links
+          if [[ "${{ github.event.inputs.file_url }}" == *"drive.google.com"* ]]; then
+            pip install gdown
+            # Extract ID from URL and download
+            FILE_ID=$(echo "${{ github.event.inputs.file_url }}" | sed -n 's/.*\/d\/\([^\/]*\).*/\1/p')
+            gdown --id "$FILE_ID" -O large_file.zip
+          else
+            curl -L "${{ github.event.inputs.file_url }}" -o large_file.zip
+          fi
+
+      - name: Split File
+        run: |
+          mkdir -p chunks
+          # Splits into 99MB pieces (GitHub blocks 100MB+)
+          split -b 99M large_file.zip chunks/part_
+          rm large_file.zip
+
+      - name: Push Chunks to Repo
+        run: |
+          git config --global user.name "github-actions"
+          git config --global user.email "github-actions@github.com"
+          git checkout -b storage-branch || git checkout storage-branch
+          mv chunks/* .
+          git add part_*
+          git commit -m "Add file chunks"
+          git push -u origin storage-branch --force
